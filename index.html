@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Special Relativity Visualization</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Courier New', Courier, monospace; }
+        #canvas-container { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; z-index: 1; }
+        
+        /* UI Overlay */
+        #ui {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 80%;
+            max-width: 600px;
+            padding: 20px;
+            background: rgba(0, 20, 40, 0.8);
+            border: 1px solid #00ffff;
+            border-radius: 8px;
+            color: #00ffff;
+            z-index: 10;
+            text-align: center;
+            box-shadow: 0 0 15px rgba(0, 255, 255, 0.2);
+            backdrop-filter: blur(5px);
+        }
+
+        h1 { margin: 0 0 10px 0; font-size: 1.2rem; letter-spacing: 2px; text-transform: uppercase; }
+        p { font-size: 0.8rem; opacity: 0.8; margin-bottom: 15px; }
+
+        /* Speed Control */
+        .control-group { margin-top: 15px; display: flex; align-items: center; justify-content: space-between; gap: 10px;}
+        input[type=range] {
+            flex-grow: 1;
+            cursor: pointer;
+            accent-color: #00ffff;
+        }
+        
+        .readout {
+            font-family: monospace;
+            font-size: 1.5rem;
+            font-weight: bold;
+            min-width: 80px;
+            color: #fff;
+            text-shadow: 0 0 10px #00ffff;
+        }
+
+        button {
+            background: transparent;
+            border: 1px solid #00ffff;
+            color: #00ffff;
+            padding: 5px 15px;
+            cursor: pointer;
+            font-family: inherit;
+            text-transform: uppercase;
+            transition: all 0.3s;
+        }
+        button:hover { background: #00ffff; color: #000; box-shadow: 0 0 15px #00ffff; }
+
+        /* Info Panel */
+        #info {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: rgba(255,255,255,0.5);
+            font-size: 0.8rem;
+            z-index: 5;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="info">
+        VISUALIZING:<br>
+        - Relativistic Aberration (Beaming)<br>
+        - Doppler Shift (Red/Blue)<br>
+        - Lorentz Factor (Time Dilation Factor)
+    </div>
+
+    <div id="ui">
+        <h1>Relativistic Velocity Control</h1>
+        <p>Accelerate to observe Light Aberration & Doppler Shift</p>
+        
+        <div class="control-group">
+            <span>0.0c</span>
+            <input type="range" id="speedSlider" min="0" max="0.999" step="0.001" value="0">
+            <span>0.999c</span>
+        </div>
+        
+        <div class="control-group">
+            <span style="font-size: 0.9rem">Current Velocity (β):</span>
+            <div id="speedDisplay" class="readout">0.000c</div>
+        </div>
+        
+        <div class="control-group" style="justify-content: center; margin-top: 10px;">
+            <button id="warpBtn">Engage Warp</button>
+            <button id="stopBtn" style="margin-left: 10px;">All Stop</button>
+        </div>
+        
+        <div id="lorentzDisplay" style="margin-top: 10px; font-size: 0.8rem; color: #ff00ff;">
+            Lorentz Factor (γ): 1.00
+        </div>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <!-- Import Three.js -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- Configuration ---
+        const STAR_COUNT = 15000;
+        const UNIVERSE_RADIUS = 1000;
+        
+        // --- State ---
+        const state = {
+            beta: 0.0, // Velocity v/c
+            targetBeta: 0.0,
+            isWarping: false
+        };
+
+        // --- Scene Setup ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        // Add subtle fog to fade distant stars
+        scene.fog = new THREE.FogExp2(0x000000, 0.0005);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 2000);
+        camera.position.z = 0; // We are at the center
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        container.appendChild(renderer.domElement);
+
+        // --- Shader Code ---
+        
+        // Vertex Shader: Handles the Physics (Aberration & Doppler)
+        const vertexShader = `
+            uniform float beta; // Velocity (v/c)
+            uniform float time;
+            
+            attribute float size;
+            attribute vec3 customColor;
+            
+            varying vec3 vColor;
+            varying float vAlpha;
+
+            const float c = 1.0;
+
+            void main() {
+                // 1. Get original direction of the star relative to observer (0,0,0)
+                vec3 pos = position;
+                vec3 dir = normalize(pos);
+                float dist = length(pos);
+
+                // 2. RELATIVISTIC ABERRATION
+                // As we move forward (negative Z for camera looking out), stars bunch up in front.
+                // Formula: cos(theta') = (cos(theta) + beta) / (1 + beta * cos(theta))
+                // In vector form, we squeeze the Z component.
+                
+                // Let's assume movement is along negative Z axis (Standard OpenGL forward)
+                // Direction Z component is cos(theta)
+                
+                float theta = acos(dir.z); // Angle from Forward Z
+                
+                // Note: Three.js looks down -Z. So forward is -Z. 
+                // However, let's simplify calculation by treating +Z as "forward" for math 
+                // and flipping later or vice versa.
+                
+                // Let's use the vector formula for aberration:
+                // n' = [n + beta * e_v * (gamma + (gamma - 1) * (n . e_v) / beta^2 )] / gamma * (1 + n . e_v * beta)
+                // That's expensive. Let's use the angle approximation for visual effect.
+                
+                // Simple Aberration Logic:
+                // We shift the direction vector towards the direction of motion (0, 0, -1).
+                
+                float gamma = 1.0 / sqrt(1.0 - beta * beta);
+                
+                // Calculate observed Z direction (forward/backward axis)
+                // Using formula for longitudinal transformation
+                float uz = dir.z; // Original Z direction component
+                
+                // If we move in -Z direction (standard camera), the stars move towards -Z.
+                // Aberration formula: u_z' = (u_z - v) / (1 - v * u_z)
+                // Here v = beta * c. 
+                
+                float newZ = (uz - beta) / (1.0 - beta * uz);
+                
+                // Reconstruct the new direction vector
+                // The x and y components are scaled by 1/(gamma*(1 - beta*uz))
+                float transverseFactor = 1.0 / (gamma * (1.0 - beta * uz));
+                
+                vec3 newDir = vec3(dir.x * transverseFactor, dir.y * transverseFactor, newZ);
+                
+                // 3. DOPPLER SHIFT
+                // Calculate Doppler factor D = 1 / (gamma * (1 - beta * cos(theta)))
+                // Here cos(theta) is our original uz (direction towards star)
+                // If star is directly in front (uz = -1) and we move forward (beta > 0 towards -Z)...
+                // Actually, let's use the calculated geometric shift for color mapping.
+                
+                // Doppler Factor formula for approaching source: sqrt((1+beta)/(1-beta))
+                // Angle dependency: D = 1 / (gamma * (1.0 - beta * uz));
+                
+                float doppler = 1.0 / (gamma * (1.0 - beta * uz));
+                
+                // 4. COLOR MAPPING
+                // Redshift (Low Doppler) -> Red
+                // Neutral -> White
+                // Blueshift (High Doppler) -> Blue/Violet
+                
+                vec3 shiftColor = customColor;
+                
+                if (doppler > 1.05) {
+                    // Blue shift (moving towards)
+                    float t = clamp((doppler - 1.0) * 2.0, 0.0, 1.0);
+                    shiftColor = mix(customColor, vec3(0.5, 0.8, 1.0), t); // Shift to Cyan/Blue
+                    shiftColor = mix(shiftColor, vec3(0.8, 0.0, 1.0), clamp((doppler - 2.0) * 0.5, 0.0, 1.0)); // Shift to Violet
+                } else if (doppler < 0.95) {
+                    // Red shift (moving away)
+                    float t = clamp((1.0 - doppler) * 2.0, 0.0, 1.0);
+                    shiftColor = mix(customColor, vec3(1.0, 0.5, 0.2), t); // Shift to Orange/Red
+                    shiftColor = mix(shiftColor, vec3(0.5, 0.0, 0.0), clamp((0.5 - doppler) * 2.0, 0.0, 1.0)); // Fade to dark red
+                }
+
+                vColor = shiftColor;
+                
+                // 5. INTENSITY BEAMING (Searchlight Effect)
+                // Light intensity increases in the direction of motion by D^4 theoretically, 
+                // but that washes out the screen too fast. We'll use a softer power.
+                float intensity = pow(doppler, 1.5);
+                vColor *= intensity;
+
+                // 6. POSITION UPDATE
+                // We keep the stars at the same radius, just change the angle
+                vec4 mvPosition = modelViewMatrix * vec4(normalize(newDir) * dist, 1.0);
+                
+                // Size adjustment based on distance and beaming
+                gl_PointSize = size * (300.0 / -mvPosition.z) * intensity;
+                
+                // Clamp point size to prevent artifacts
+                gl_PointSize = clamp(gl_PointSize, 1.0, 20.0);
+
+                gl_Position = projectionMatrix * mvPosition;
+            }
+        `;
+
+        const fragmentShader = `
+            varying vec3 vColor;
+            
+            void main() {
+                // Circular particle
+                vec2 coord = gl_PointCoord - vec2(0.5);
+                if(length(coord) > 0.5) discard;
+                
+                // Soft edge
+                float strength = 1.0 - (length(coord) * 2.0);
+                strength = pow(strength, 2.0);
+                
+                gl_FragColor = vec4(vColor, strength);
+            }
+        `;
+
+        // --- Creating the Starfield ---
+        const geometry = new THREE.BufferGeometry();
+        const positions = [];
+        const colors = [];
+        const sizes = [];
+
+        const colorPalette = [
+            new THREE.Color(0xffffff), // White
+            new THREE.Color(0xffddaa), // Yellow-ish
+            new THREE.Color(0xaaddff), // Blue-ish
+        ];
+
+        for (let i = 0; i < STAR_COUNT; i++) {
+            // Random spherical distribution
+            const theta = Math.random() * Math.PI * 2;
+            const phi = Math.acos((Math.random() * 2) - 1);
+            const r = UNIVERSE_RADIUS * (0.5 + Math.random() * 0.5); // Shell distribution
+
+            const x = r * Math.sin(phi) * Math.cos(theta);
+            const y = r * Math.sin(phi) * Math.sin(theta);
+            const z = r * Math.cos(phi);
+
+            positions.push(x, y, z);
+
+            // Initial random color
+            const color = colorPalette[Math.floor(Math.random() * colorPalette.length)];
+            colors.push(color.r, color.g, color.b);
+
+            sizes.push(1.0 + Math.random() * 2.0);
+        }
+
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geometry.setAttribute('customColor', new THREE.Float32BufferAttribute(colors, 3));
+        geometry.setAttribute('size', new THREE.Float32BufferAttribute(sizes, 1));
+
+        const material = new THREE.ShaderMaterial({
+            uniforms: {
+                beta: { value: 0.0 },
+                time: { value: 0.0 }
+            },
+            vertexShader: vertexShader,
+            fragmentShader: fragmentShader,
+            transparent: true,
+            depthTest: false,
+            blending: THREE.AdditiveBlending
+        });
+
+        const starField = new THREE.Points(geometry, material);
+        scene.add(starField);
+
+        // --- Add a Reference Grid (The "Space" Texture) ---
+        // A large wireframe sphere to help visualize the warping of the geometry itself
+        const gridGeo = new THREE.IcosahedronGeometry(UNIVERSE_RADIUS * 0.9, 2);
+        const gridMat = new THREE.MeshBasicMaterial({ 
+            color: 0x222222, 
+            wireframe: true, 
+            transparent: true, 
+            opacity: 0.1 
+        });
+        
+        // We need to apply the same distortion to the grid, or it will look static.
+        // For simplicity in this demo, we'll just rotate the grid to give a sense of depth,
+        // or we can use the same shader. Let's use the same shader for a "Space Dust" effect.
+        // To make it distinct, we use points but arranged in a grid.
+        
+        // Instead, let's add a "Tunnel" of rings to give speed context
+        const tunnelGroup = new THREE.Group();
+        const ringGeo = new THREE.TorusGeometry(100, 0.5, 8, 50);
+        const ringMat = new THREE.MeshBasicMaterial({ color: 0x333333 });
+        
+        // We won't apply relativistic shaders to these rings, they serve as a static frame of reference
+        // to show how the *stars* (background universe) move relative to the ship.
+        // Actually, in relativity, the rings should warp too if they are moving relative to us.
+        // Let's stick to just stars for scientific accuracy of the view.
+
+        // --- UI Interaction ---
+        const speedSlider = document.getElementById('speedSlider');
+        const speedDisplay = document.getElementById('speedDisplay');
+        const lorentzDisplay = document.getElementById('lorentzDisplay');
+        const warpBtn = document.getElementById('warpBtn');
+        const stopBtn = document.getElementById('stopBtn');
+
+        speedSlider.addEventListener('input', (e) => {
+            state.targetBeta = parseFloat(e.target.value);
+            state.isWarping = false;
+        });
+
+        warpBtn.addEventListener('click', () => {
+            state.targetBeta = 0.999;
+            state.isWarping = true;
+            speedSlider.value = 0.999;
+        });
+
+        stopBtn.addEventListener('click', () => {
+            state.targetBeta = 0.0;
+            state.isWarping = true;
+            speedSlider.value = 0;
+        });
+
+        // --- Animation Loop ---
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const delta = clock.getDelta();
+            
+            // Smoothly interpolate current beta towards target beta
+            const lerpSpeed = state.isWarping ? 0.5 * delta : 2.0 * delta;
+            
+            // Simple approach handling near-c limits
+            if (Math.abs(state.beta - state.targetBeta) > 0.0001) {
+                state.beta += (state.targetBeta - state.beta) * lerpSpeed;
+            } else {
+                state.beta = state.targetBeta;
+            }
+
+            // Update Uniforms
+            material.uniforms.beta.value = state.beta;
+            material.uniforms.time.value = clock.getElapsedTime();
+
+            // Calculate Lorentz Factor for display
+            // gamma = 1 / sqrt(1 - v^2/c^2)
+            let gamma = 1.0;
+            if (state.beta < 1.0) {
+                gamma = 1.0 / Math.sqrt(1.0 - (state.beta * state.beta));
+            }
+
+            // Update UI Text
+            speedDisplay.innerText = state.beta.toFixed(3) + 'c';
+            lorentzDisplay.innerText = `Lorentz Factor (γ): ${gamma.toFixed(2)}`;
+            
+            // Color code the speed display
+            if(state.beta > 0.5) speedDisplay.style.color = '#ff0055';
+            else speedDisplay.style.color = '#fff';
+
+            // Slight camera sway for realism
+            camera.rotation.z = Math.sin(clock.getElapsedTime() * 0.2) * 0.05;
+
+            renderer.render(scene, camera);
+        }
+
+        // --- Resize Handler ---
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+
+    </script>
+</body>
+</html>
